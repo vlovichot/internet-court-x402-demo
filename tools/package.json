@@ -10,7 +10,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "genlayer-js": "^1.1.8",
+    "genlayer-js": "^2.2.0",
     "viem": "^2.57.20"
   }
 }

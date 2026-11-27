@@ -27,7 +27,13 @@ Built for the GenLayer Portal Builders Working Group mission
    `AgentEscrowCourt`, locking GEN together with the *natural-language
    delivery terms* and an *evidence URL* (where the delivery can be
    inspected).
-3. **Delivery** — the seller delivers and calls `mark_delivered`.
+3. **Verified delivery** — before delivering, the seller reads the
+   agreement back from the contract and checks it on-chain: the
+   agreement must exist, name this seller as payee, escrow at least the
+   price, be in status `OPEN`/`DELIVERED`, and carry exactly the terms
+   from the 402 response. A made-up, foreign, underfunded, or already
+   settled agreement id is refused — the `X-PAYMENT` header alone
+   proves nothing. The seller then calls `mark_delivered`.
 4. **Happy path** — the buyer calls `confirm_delivery`; the escrow is
    released to the seller.
 5. **Dispute path** — the buyer calls `file_dispute` with a reason.
@@ -54,7 +60,9 @@ only an Intelligent Contract can settle on-chain:
 | Path | What |
 | --- | --- |
 | `contracts/AgentEscrowCourt.py` | The Intelligent Contract (escrow + AI adjudication) |
-| `app/` | x402 seller mock (`seller.py`) + buyer walkthrough (`buyer.py`), stdlib only |
+| `app/` | x402 seller (`seller.py`, verifies escrow on-chain before delivering) + buyer (`buyer.py`, drives the contract end-to-end), stdlib only |
+| `app/chain.py` | Python wrapper over the chain bridge — every app contract read/write goes through it |
+| `tools/court402.mjs` | genlayer-js bridge used by the app for StudioNet reads/writes |
 | `docs/` | Demo landing page + delivery evidence pages (served via GitHub Pages) |
 | `video/` | The ≤45 s demo video and its build script *(in progress)* |
 
@@ -92,6 +100,47 @@ consensus mode) on 2026-11-16:
 
 ![Studio run](docs/studio-run.png)
 
+## Verified run — the app is wired to the contract (2026-11-28)
+
+The seller/buyer app no longer simulates the payment leg. Every step
+below was executed live against the Studio contract above, driven by
+`app/buyer.py` / `app/seller.py` through `tools/court402.mjs`
+(genlayer-js 2.x, fees via `estimateTransactionFeesForWrite`):
+
+- **Case 3 — happy path through the app.** `buyer.py --create` escrowed
+  0.1 GEN (`create_agreement` tx
+  `0x7184841d6bd3b4a9c7d9ea4251a2807a8643e675a2cfee7db5c5fce1614c4bc9`).
+  The seller verified the agreement on-chain (seller, amount, status,
+  terms) and only then delivered the resource over HTTP 200.
+  `mark_delivered` tx
+  `0x191201c0e9af92f0815d66d5f3b1208e791371359a3f0423fbee4ae8970303f5`,
+  `confirm_delivery` tx
+  `0x12c9871914f848481faf50d15b4c9a9f3003285559b1355d51ea62f3dd8b64db`
+  → status `RELEASED`; after finalization the seller's balance went
+  0.01 → 0.1099 GEN (escrow paid out, minus consensus fees).
+- **Case 4** repeated the full cycle through the buyer CLI
+  (create → verified delivery → confirm → `RELEASED`).
+- **Negative tests (the header is not trusted).** `agreement=case-99`
+  (does not exist) → HTTP 403 “agreement not found in the escrow
+  contract”. Case 1 (a different seller's agreement, already
+  `RULED_RELEASE`) → HTTP 403. Case 3 again after settlement → HTTP 403
+  “agreement status is RELEASED, not deliverable”. No header → HTTP 402
+  with the payment requirements.
+
+Run it yourself:
+
+```bash
+python3 app/seller.py 8402 &     # seller agent (verifies on-chain)
+python3 app/buyer.py             # 1. read the 402 requirements
+python3 app/buyer.py --create    # 2. escrow 0.1 GEN -> case-N
+python3 app/buyer.py --agreement case-N   # 3. fetch with proof
+python3 app/buyer.py --confirm case-N     # 4. release the escrow
+# or: --dispute case-N --reason "..."  then  --rule case-N
+```
+
+Contract keys for the demo accounts live outside the repo
+(`~/.config/court402/keys.json`, mode 600).
+
 > Implementation note: the jury votes with `strict_eq`, so the leader
 > function returns only enum values (`decision` + `reason_code`). An
 > earlier version that also returned a free-text summary failed to
@@ -102,7 +151,8 @@ consensus mode) on 2026-11-16:
 ## Status
 
 - [x] Intelligent Contract (escrow, delivery, dispute, AI ruling, payout)
-- [x] x402 seller/buyer demo app (402 handshake verified locally)
+- [x] x402 seller/buyer app wired to the contract: buyer escrows and
+      settles on-chain, seller verifies the escrow before delivering
 - [x] Demo landing page + evidence pages on GitHub Pages
 - [x] Full flow verified in GenLayer Studio (RELEASE + REFUND cases)
 - [ ] Deploy on Bradbury testnet + explorer link
