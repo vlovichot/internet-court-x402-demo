@@ -8,11 +8,18 @@
  *
  * Commands (all print one JSON object to stdout):
  *   get <agreementId>                          read one agreement
- *   create <seller> <terms> <evidenceUrl> <amountGEN>   buyer escrows GEN
- *   mark <agreementId>                         seller marks delivery
+ *   list                                       read all agreements
+ *   create <seller> <terms> <evidenceUrl> <amountGEN>   buyer escrows GEN;
+ *        the new agreement id is read back from the creation
+ *        transaction's own execution result, never from a global count
+ *   mark <agreementId> <deliveryHash>          seller records delivery,
+ *        bound to the delivered response's sha256
  *   confirm <agreementId>                      buyer confirms, escrow pays out
- *   dispute <agreementId> <reason>             buyer opens a dispute
+ *   dispute <agreementId> <reason> <evidenceHash>   buyer opens a dispute,
+ *        stating the sha256 of the response it actually received
  *   rule <agreementId>                         the Court judges + settles
+ *   sign <buyer|seller> <message>              EIP-191 sign a message
+ *   verify <message> <signature>               recover the signer's address
  *   transfer <to> <amountGEN>                  plain GEN transfer (buyer key)
  *   balance <address>
  *
@@ -23,18 +30,23 @@ import fs from 'node:fs';
 import { createClient } from 'genlayer-js';
 import { studionet } from 'genlayer-js/chains';
 import { privateKeyToAccount } from 'viem/accounts';
+import { recoverMessageAddress } from 'viem';
 
-export const ESCROW_CONTRACT = '0x007A336BD0B2FBA8EdcF7F465d8d604afe8f136c';
+export const ESCROW_CONTRACT =
+  process.env.COURT402_CONTRACT || '0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39';
 const KEYS_PATH = process.env.COURT402_KEYS || '/home/hatch/.config/court402/keys.json';
 
 function loadKeys() {
   return JSON.parse(fs.readFileSync(KEYS_PATH, 'utf8'));
 }
 
-function clientFor(role) {
+function accountFor(role) {
   const keys = loadKeys();
-  const account = privateKeyToAccount(keys[role].privateKey);
-  return createClient({ chain: studionet, account });
+  return privateKeyToAccount(keys[role].privateKey);
+}
+
+function clientFor(role) {
+  return createClient({ chain: studionet, account: accountFor(role) });
 }
 
 const readClient = () => createClient({ chain: studionet });
@@ -63,6 +75,30 @@ async function writeAndWait(client, functionName, args, value = 0n) {
   return { hash, status: receipt.status };
 }
 
+/**
+ * Read a write transaction's return value from the transaction itself:
+ * the leader receipt's execution payload. Used to learn the agreement
+ * id a create_agreement call produced - from its own transaction,
+ * never from the contract's global agreement count.
+ */
+async function returnValueFromTx(client, hash) {
+  for (let i = 0; i < 12; i++) {
+    const tx = await client.getTransaction({ hash });
+    const lr = tx?.consensus_data?.leader_receipt;
+    const first = Array.isArray(lr) ? lr[0] : lr;
+    const readable = first?.result?.payload?.readable;
+    if (readable) {
+      try {
+        return JSON.parse(readable);
+      } catch {
+        return readable;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  throw new Error('could not read the return value from transaction ' + hash);
+}
+
 async function getAgreement(id) {
   return readClient().readContract({
     address: ESCROW_CONTRACT,
@@ -76,30 +112,38 @@ async function main() {
   let out;
   if (cmd === 'get') {
     out = await getAgreement(rest[0]);
+  } else if (cmd === 'list') {
+    out = await readClient().readContract({
+      address: ESCROW_CONTRACT,
+      functionName: 'get_agreements',
+      args: [],
+    });
   } else if (cmd === 'create') {
     const [seller, terms, evidenceUrl, amountGen] = rest;
     const client = clientFor('buyer');
     const value = BigInt(Math.round(parseFloat(amountGen) * 1e18));
-    const before = await readClient().readContract({
-      address: ESCROW_CONTRACT, functionName: 'agreement_count', args: [],
-    });
     const res = await writeAndWait(client, 'create_agreement', [seller, terms, evidenceUrl], value);
-    const after = await readClient().readContract({
-      address: ESCROW_CONTRACT, functionName: 'agreement_count', args: [],
-    });
-    out = { ...res, agreementId: `case-${after}`, countBefore: String(before), countAfter: String(after) };
+    const agreementId = await returnValueFromTx(client, res.hash);
+    out = { ...res, agreementId, idSource: 'creation-transaction-return' };
   } else if (cmd === 'mark') {
-    out = await writeAndWait(clientFor('seller'), 'mark_delivered', [rest[0]]);
+    out = await writeAndWait(clientFor('seller'), 'mark_delivered', [rest[0], rest[1]]);
     out.agreement = await getAgreement(rest[0]);
   } else if (cmd === 'confirm') {
     out = await writeAndWait(clientFor('buyer'), 'confirm_delivery', [rest[0]]);
     out.agreement = await getAgreement(rest[0]);
   } else if (cmd === 'dispute') {
-    out = await writeAndWait(clientFor('buyer'), 'file_dispute', [rest[0], rest[1]]);
+    out = await writeAndWait(clientFor('buyer'), 'file_dispute', [rest[0], rest[1], rest[2] ?? '']);
     out.agreement = await getAgreement(rest[0]);
   } else if (cmd === 'rule') {
     out = await writeAndWait(clientFor('buyer'), 'rule', [rest[0]]);
     out.agreement = await getAgreement(rest[0]);
+  } else if (cmd === 'sign') {
+    const account = accountFor(rest[0]);
+    const signature = await account.signMessage({ message: rest[1] });
+    out = { address: account.address, signature };
+  } else if (cmd === 'verify') {
+    const address = await recoverMessageAddress({ message: rest[0], signature: rest[1] });
+    out = { address };
   } else if (cmd === 'transfer') {
     const client = clientFor('buyer');
     const value = BigInt(Math.round(parseFloat(rest[1]) * 1e18));

@@ -15,7 +15,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRIDGE = os.path.join(REPO_ROOT, "tools", "court402.mjs")
 BRIDGE_CWD = os.path.join(REPO_ROOT, "tools")
 
-ESCROW_CONTRACT = "0x007A336BD0B2FBA8EdcF7F465d8d604afe8f136c"
+ESCROW_CONTRACT = "0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39"
 SELLER_ADDRESS = "0xc833fA7C02f5de5D5666A55aaBeB3752FBf24C9e"
 BUYER_ADDRESS = "0x228EEfe0736Afc0e6FeD04b46B909b883769c660"
 
@@ -60,16 +60,28 @@ def create_agreement(seller: str, terms: str, evidence_url: str, amount_gen: str
     return _run(["create", seller, terms, evidence_url, amount_gen], timeout=240)
 
 
-def mark_delivered(agreement_id: str) -> dict:
-    return _run(["mark", agreement_id], timeout=240)
+def mark_delivered(agreement_id: str, delivery_hash: str) -> dict:
+    """Seller records delivery, bound to the delivered response's sha256."""
+    return _run(["mark", agreement_id, delivery_hash], timeout=240)
 
 
 def confirm_delivery(agreement_id: str) -> dict:
     return _run(["confirm", agreement_id], timeout=240)
 
 
-def file_dispute(agreement_id: str, reason: str) -> dict:
-    return _run(["dispute", agreement_id, reason], timeout=240)
+def file_dispute(agreement_id: str, reason: str, evidence_hash: str = "") -> dict:
+    """Buyer disputes, stating the sha256 of the response it received."""
+    return _run(["dispute", agreement_id, reason, evidence_hash], timeout=240)
+
+
+def sign_message(role: str, message: str) -> dict:
+    """EIP-191 sign a message with a demo account key. Returns {address, signature}."""
+    return _run(["sign", role, message], timeout=30)
+
+
+def recover_address(message: str, signature: str) -> str:
+    """Recover the EIP-191 signer address of a message signature."""
+    return _run(["verify", message, signature], timeout=30)["address"]
 
 
 def rule(agreement_id: str) -> dict:

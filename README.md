@@ -27,20 +27,30 @@ Built for the GenLayer Portal Builders Working Group mission
    `AgentEscrowCourt`, locking GEN together with the *natural-language
    delivery terms* and an *evidence URL* (where the delivery can be
    inspected).
-3. **Verified delivery** — before delivering, the seller reads the
-   agreement back from the contract and checks it on-chain: the
-   agreement must exist, name this seller as payee, escrow at least the
-   price, be in status `OPEN`/`DELIVERED`, and carry exactly the terms
-   from the 402 response. A made-up, foreign, underfunded, or already
-   settled agreement id is refused — the `X-PAYMENT` header alone
-   proves nothing. The seller then calls `mark_delivered`.
+3. **Verified, authenticated, hash-bound delivery** — before delivering,
+   the seller reads the agreement back from the contract and checks it
+   on-chain: the agreement must exist, name this seller as payee, escrow
+   at least the price, be in status `OPEN`/`DELIVERED`, and carry exactly
+   the terms from the 402 response. A made-up, foreign, underfunded, or
+   already settled agreement id is refused — the `X-PAYMENT` header alone
+   proves nothing. The requester must also authenticate as the
+   agreement's buyer with an EIP-191 signature, so a different requester
+   cannot reuse the buyer's case id. The seller then records the SHA-256
+   of the exact response it is about to deliver on-chain via
+   `mark_delivered` and serves the bytes with that hash in the
+   `X-Delivery-Hash` header.
 4. **Happy path** — the buyer calls `confirm_delivery`; the escrow is
    released to the seller.
-5. **Dispute path** — the buyer calls `file_dispute` with a reason.
-   Anyone can then call `rule()`: the contract fetches the evidence
-   page, an LLM jury of GenLayer validators judges delivery against the
-   terms under the Equivalence Principle, and the escrow is
-   automatically released to the seller or refunded to the buyer.
+5. **Dispute path** — the buyer calls `file_dispute` with a reason and
+   the SHA-256 of the response it actually received. The Court first
+   compares that hash with the recorded delivery hash: substituted or
+   unavailable evidence cannot overturn a recorded delivery, so a
+   mismatched dispute is dismissed deterministically and the escrow is
+   released. Only a hash-matching dispute goes to the jury: anyone can
+   call `rule()`, the contract fetches the evidence page, an LLM jury of
+   GenLayer validators judges the delivered content against the terms
+   under the Equivalence Principle, and the escrow is automatically
+   released to the seller or refunded to the buyer.
 
 ## Why GenLayer is essential here
 
@@ -63,6 +73,7 @@ only an Intelligent Contract can settle on-chain:
 | `app/` | x402 seller (`seller.py`, verifies escrow on-chain before delivering) + buyer (`buyer.py`, drives the contract end-to-end), stdlib only |
 | `app/chain.py` | Python wrapper over the chain bridge — every app contract read/write goes through it |
 | `tools/court402.mjs` | genlayer-js bridge used by the app for StudioNet reads/writes |
+| `tests/checks.mjs` | End-to-end repository checks: evidence binding, buyer authentication, concurrent creation ids (see below) |
 | `docs/` | Demo landing page + delivery evidence pages (served via GitHub Pages) |
 | `video/` | The ≤45 s demo video and its build script *(in progress)* |
 
@@ -72,11 +83,13 @@ only an Intelligent Contract can settle on-chain:
    `contracts/AgentEscrowCourt.py`.
 2. Deploy it (Bradbury testnet or the Studio simulator).
 3. As the buyer, call `create_agreement(seller, terms, evidence_url)`
-   **with value** (e.g. 0.1 GEN) — save the returned `case-N` id.
-4. As the seller, call `mark_delivered(case-N)`.
+   **with value** (e.g. 0.1 GEN) — the call returns the new `case-N` id.
+4. As the seller, call `mark_delivered(case-N, delivery_hash)` with the
+   SHA-256 (hex) of the response being delivered.
 5. Happy path: as the buyer, `confirm_delivery(case-N)`.
-   Dispute path: as the buyer, `file_dispute(case-N, "reason")`, then
-   anyone calls `rule(case-N)` and reads the verdict with
+   Dispute path: as the buyer, `file_dispute(case-N, "reason",
+   evidence_hash)` — the SHA-256 of the response actually received, or
+   `""` — then anyone calls `rule(case-N)` and reads the verdict with
    `get_agreement(case-N)`.
 
 ## Verified run (GenLayer Studio)
@@ -148,6 +161,58 @@ Contract keys for the demo accounts live outside the repo
 > human-readable verdict summary is derived deterministically from
 > the reason code.
 
+## Review round 2 — hash-bound delivery, buyer authentication, transaction-bound ids (2026-11-30)
+
+Portal review of the resubmission confirmed the round-1 integration fix
+and asked for three strengthenings. All three are implemented in
+contract **v3**, deployed on StudioNet at
+`0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39`
+([import in Studio](https://studio.genlayer.com/?import-contract=0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39),
+deploy tx `0x70608740a94e374b8c8c7489a389cc808092eec4e362dbdf67210a78fb6b8ef4`):
+
+1. **Dispute evidence is bound to the delivered response.**
+   `mark_delivered` now records the SHA-256 of the exact bytes the
+   seller delivered, and `file_dispute` carries the buyer's SHA-256 of
+   the response it received. In `rule()`, a mismatch (or an empty
+   evidence hash) dismisses the dispute deterministically — substituted
+   or unavailable evidence cannot overturn a recorded valid delivery —
+   and only a hash-matching dispute is judged on content by the jury.
+2. **Delivery requests are authenticated as the agreement's buyer.**
+   The buyer signs `Court402 delivery request\nAgreement: <id>\n
+   Timestamp: <unix>` (EIP-191) and sends `X-BUYER-SIGNATURE` /
+   `X-BUYER-TIMESTAMP`; the seller recovers the signer and requires it
+   to equal the buyer recorded in the contract before delivering.
+3. **Each agreement id comes from its own transaction.** The bridge
+   reads the id from the creation transaction's own execution result
+   (the leader receipt's return payload — `create_agreement` returns
+   it). The contract's global `agreement_count` is no longer consulted
+   anywhere in the create flow.
+
+Verified live on v3 (2026-11-30):
+
+- **Happy path, case-1:** create tx
+  `0xfbe7f681d5df44b0719204b1663abbf1d19ef4e6928026e901fc8fc396e15b6d`
+  returned `case-1` from the transaction itself; the buyer-signed fetch
+  recorded delivery hash
+  `d5701f9f54d003b0a2208524cd477e3edd7c5cbbfa86ce8f0cb299cb9372fafc`
+  on-chain (matching the served bytes and the `X-Delivery-Hash`
+  header); `confirm_delivery` tx
+  `0x7edc0c146d970be5af27e15cc294fb0a317a6b715d5584ea31373dafe7c2dd57`
+  → `RELEASED`.
+- **Repository checks** — `node tests/checks.mjs` runs the three
+  properties the review asked to be shown, end-to-end against the real
+  contract and a real seller process. Latest run: **all 13 assertions
+  passed**:
+  - A1 substituted evidence → dispute dismissed, case-6 `RULED_RELEASE`;
+  - A2 unavailable (empty) evidence → dismissed, case-7 `RULED_RELEASE`;
+  - B unsigned / seller-signed / stale-signed delivery requests → HTTP
+    403, the buyer's fresh signature → 200, case-8 settled `RELEASED`;
+  - C three concurrent creations returned case-11, case-9, case-10 —
+    they landed out of order, and each caller still received the id of
+    the case its own transaction created (verified against the
+    on-chain terms), the exact scenario a global-count lookup gets
+    wrong.
+
 ## Status
 
 - [x] Intelligent Contract (escrow, delivery, dispute, AI ruling, payout)
@@ -155,6 +220,9 @@ Contract keys for the demo accounts live outside the repo
       settles on-chain, seller verifies the escrow before delivering
 - [x] Demo landing page + evidence pages on GitHub Pages
 - [x] Full flow verified in GenLayer Studio (RELEASE + REFUND cases)
+- [x] Review round 2: hash-bound dispute evidence, buyer-authenticated
+      delivery, transaction-bound agreement ids (contract v3) +
+      repository checks in `tests/checks.mjs`
 - [ ] Deploy on Bradbury testnet + explorer link
 - [ ] Demo video (≤45 s)
 

@@ -9,13 +9,23 @@ x402-style agent-to-agent commerce:
 1. A buyer escrows GEN in this contract together with natural-language
    delivery terms and an evidence URL (where the delivered good can be
    inspected: an API response snapshot, a file, a page).
-2. Happy path: the seller marks delivery, the buyer confirms, and the
-   escrow is released to the seller.
-3. Dispute path: the buyer files a dispute. Anybody can then call
-   `rule()`: the contract fetches the evidence page, and an LLM jury
-   (GenLayer validators, Equivalence Principle) judges whether the
-   delivery terms were met. The escrow is released to the seller or
-   refunded to the buyer according to the verdict - automatically.
+2. Happy path: the seller marks delivery, recording the SHA-256 hash of
+   the exact response it delivered; the buyer confirms, and the escrow
+   is released to the seller.
+3. Dispute path: the buyer files a dispute and states the hash of the
+   response it actually received. The Court first checks that claim
+   against the recorded delivery hash: substituted or unavailable
+   evidence cannot overturn a recorded delivery, so a mismatched claim
+   is dismissed deterministically and the escrow is released. Only when
+   the hashes match does an LLM jury (GenLayer validators, Equivalence
+   Principle) fetch the evidence page and judge the delivered content
+   against the terms, releasing or refunding the escrow accordingly.
+
+Version 3 (2026-11-30) adds the delivery/evidence hash binding:
+- `mark_delivered` records the delivered response's hash on-chain.
+- `file_dispute` carries the buyer's hash of the received response.
+- `rule` dismisses disputes whose evidence hash does not match the
+  recorded delivery hash, before any jury is convened.
 
 Built for the GenLayer Portal Builders Working Group mission
 "Internet Court: Partner Demo Lab".
@@ -36,7 +46,9 @@ class Agreement:
     terms: str  # natural-language delivery terms agreed by both agents
     evidence_url: str  # where delivery can be inspected
     status: str  # OPEN | DELIVERED | RELEASED | DISPUTED | RULED_RELEASE | RULED_REFUND
+    delivery_hash: str  # sha256 hex of the delivered response, "" until delivered
     dispute_reason: str
+    dispute_evidence_hash: str  # buyer-stated sha256 of the received response
     verdict: str  # RELEASE | REFUND | ""
     verdict_summary: str
 
@@ -171,19 +183,30 @@ Respond with ONLY this JSON object, no prose, no markdown:
             terms=terms,
             evidence_url=evidence_url,
             status="OPEN",
+            delivery_hash="",
             dispute_reason="",
+            dispute_evidence_hash="",
             verdict="",
             verdict_summary="",
         )
         return agreement_id
 
     @gl.public.write
-    def mark_delivered(self, agreement_id: str) -> None:
+    def mark_delivered(self, agreement_id: str, delivery_hash: str) -> None:
+        """Seller records delivery, bound to the delivered bytes' hash.
+
+        The hash is the SHA-256 (hex) of the exact response the seller
+        delivered to the buyer. A later dispute must present evidence
+        carrying this same hash, or it cannot overturn the delivery.
+        """
         agreement = self._get(agreement_id)
         if gl.message.sender_address.as_hex != agreement.seller:
             raise Exception("Only the seller can mark delivery")
         if agreement.status != "OPEN":
             raise Exception("Agreement is not open")
+        if not delivery_hash:
+            raise Exception("A delivery hash is required")
+        agreement.delivery_hash = delivery_hash
         agreement.status = "DELIVERED"
 
     @gl.public.write
@@ -200,7 +223,14 @@ Respond with ONLY this JSON object, no prose, no markdown:
         self._pay(agreement.seller, agreement.amount)
 
     @gl.public.write
-    def file_dispute(self, agreement_id: str, reason: str) -> None:
+    def file_dispute(
+        self, agreement_id: str, reason: str, evidence_hash: str
+    ) -> None:
+        """Buyer disputes, stating the hash of the response received.
+
+        `evidence_hash` is the SHA-256 (hex) of the response the buyer
+        actually received, or "" if no response was received at all.
+        """
         agreement = self._get(agreement_id)
         if gl.message.sender_address.as_hex != agreement.buyer:
             raise Exception("Only the buyer can file a dispute")
@@ -208,13 +238,39 @@ Respond with ONLY this JSON object, no prose, no markdown:
             raise Exception("Agreement cannot be disputed in this state")
         agreement.status = "DISPUTED"
         agreement.dispute_reason = reason
+        agreement.dispute_evidence_hash = evidence_hash
 
     @gl.public.write
     def rule(self, agreement_id: str) -> dict:
-        """The Internet Court sits: fetch evidence, judge, settle."""
+        """The Internet Court sits: bind-check evidence, judge, settle.
+
+        If a delivery was recorded (delivery_hash set) but the dispute's
+        evidence hash does not match it, the evidence is not the
+        delivered response: the dispute is dismissed deterministically
+        and the escrow is released - substituted or unavailable evidence
+        cannot overturn a recorded valid delivery. Only a hash-matching
+        dispute (or a case with no recorded delivery) goes to the jury.
+        """
         agreement = self._get(agreement_id)
         if agreement.status != "DISPUTED":
             raise Exception("Agreement is not in dispute")
+
+        if (
+            agreement.delivery_hash != ""
+            and agreement.dispute_evidence_hash != agreement.delivery_hash
+        ):
+            decision = "RELEASE"
+            summary = (
+                "The dispute evidence does not match the recorded "
+                "delivery hash, so it is not the delivered response. "
+                "Substituted or unavailable evidence cannot overturn a "
+                "recorded delivery; the escrow is released."
+            )
+            agreement.verdict = decision
+            agreement.verdict_summary = summary
+            agreement.status = "RULED_RELEASE"
+            self._pay(agreement.seller, agreement.amount)
+            return {"decision": decision, "summary": summary}
 
         verdict = self._judge(agreement)
         decision = verdict["decision"]
@@ -245,7 +301,9 @@ Respond with ONLY this JSON object, no prose, no markdown:
             "terms": a.terms,
             "evidence_url": a.evidence_url,
             "status": a.status,
+            "delivery_hash": a.delivery_hash,
             "dispute_reason": a.dispute_reason,
+            "dispute_evidence_hash": a.dispute_evidence_hash,
             "verdict": a.verdict,
             "verdict_summary": a.verdict_summary,
         }
