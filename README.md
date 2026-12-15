@@ -199,15 +199,25 @@ Verified live on v3 (2026-11-30):
   header); `confirm_delivery` tx
   `0x7edc0c146d970be5af27e15cc294fb0a317a6b715d5584ea31373dafe7c2dd57`
   → `RELEASED`.
-- **Repository checks** — `node tests/checks.mjs` runs the three
-  properties the review asked to be shown, end-to-end against the real
-  contract and a real seller process. Latest run: **all 13 assertions
-  passed**:
-  - A1 substituted evidence → dispute dismissed, case-6 `RULED_RELEASE`;
-  - A2 unavailable (empty) evidence → dismissed, case-7 `RULED_RELEASE`;
+- **Repository checks** — `node tests/checks.mjs` runs the properties
+  the review asked to be shown, end-to-end against the real contract
+  and a real seller process. Latest run on v4 (2026-12-15): **all 19
+  assertions passed**:
+  - A1 substituted buyer-stated evidence → dispute dismissed, case-10
+    `RULED_RELEASE`;
+  - A2 unavailable (empty) evidence → dismissed, case-11
+    `RULED_RELEASE`;
+  - A3 fetched evidence substituted (evidence page swapped after
+    delivery) → the fetched text does not hash to the recorded
+    `delivery_hash`, dismissed before the jury, case-13
+    `RULED_RELEASE` (`EVIDENCE_SUBSTITUTED`);
+  - A4 fetched evidence hashes to the recorded `delivery_hash` →
+    reaches the jury, case-14 `RULED_RELEASE` ("The evidence shows
+    the delivery matches the agreed terms.");
   - B unsigned / seller-signed / stale-signed delivery requests → HTTP
-    403, the buyer's fresh signature → 200, case-8 settled `RELEASED`;
-  - C three concurrent creations returned case-11, case-9, case-10 —
+    403, the buyer's fresh signature → 200, case-15 settled
+    `RELEASED`;
+  - C three concurrent creations returned case-16, case-18, case-17 —
     they landed out of order, and each caller still received the id of
     the case its own transaction created (verified against the
     on-chain terms), the exact scenario a global-count lookup gets
