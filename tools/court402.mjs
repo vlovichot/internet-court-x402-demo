@@ -33,7 +33,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { recoverMessageAddress } from 'viem';
 
 export const ESCROW_CONTRACT =
-  process.env.COURT402_CONTRACT || '0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39';
+  process.env.COURT402_CONTRACT || '0xf89bFE11d69eB0351f674A4A0829A17c02dF45bD';
 const KEYS_PATH = process.env.COURT402_KEYS || '/home/hatch/.config/court402/keys.json';
 
 function loadKeys() {

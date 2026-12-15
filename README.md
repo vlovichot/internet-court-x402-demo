@@ -166,8 +166,8 @@ Contract keys for the demo accounts live outside the repo
 Portal review of the resubmission confirmed the round-1 integration fix
 and asked for three strengthenings. All three are implemented in
 contract **v3**, deployed on StudioNet at
-`0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39`
-([import in Studio](https://studio.genlayer.com/?import-contract=0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39),
+`0xf89bFE11d69eB0351f674A4A0829A17c02dF45bD`
+([import in Studio](https://studio.genlayer.com/?import-contract=0xf89bFE11d69eB0351f674A4A0829A17c02dF45bD),
 deploy tx `0x70608740a94e374b8c8c7489a389cc808092eec4e362dbdf67210a78fb6b8ef4`):
 
 1. **Dispute evidence is bound to the delivered response.**

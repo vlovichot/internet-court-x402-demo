@@ -15,7 +15,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRIDGE = os.path.join(REPO_ROOT, "tools", "court402.mjs")
 BRIDGE_CWD = os.path.join(REPO_ROOT, "tools")
 
-ESCROW_CONTRACT = "0x1bcF9eCd822afb79fd97C65DD98e2F1A63D1ad39"
+ESCROW_CONTRACT = "0xf89bFE11d69eB0351f674A4A0829A17c02dF45bD"
 SELLER_ADDRESS = "0xc833fA7C02f5de5D5666A55aaBeB3752FBf24C9e"
 BUYER_ADDRESS = "0x228EEfe0736Afc0e6FeD04b46B909b883769c660"
 
