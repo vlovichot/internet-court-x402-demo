@@ -75,8 +75,14 @@ RESOURCE = {
 }
 
 # The exact bytes the seller delivers; their SHA-256 is the delivery hash
-# recorded on-chain and returned in the X-Delivery-Hash header.
-RESOURCE_BODY = json.dumps(RESOURCE, indent=2).encode()
+# recorded on-chain and returned in the X-Delivery-Hash header. Lines are
+# flush-left on purpose: the Court fetches the evidence URL with a text
+# renderer that strips leading whitespace, so the delivered bytes are
+# shaped to survive that fetch verbatim and hash to the recorded
+# delivery_hash (see contracts/AgentEscrowCourt.py, fetched-evidence gate).
+RESOURCE_BODY = "\n".join(
+    line.lstrip() for line in json.dumps(RESOURCE, indent=2).splitlines()
+).encode()
 DELIVERY_HASH = hashlib.sha256(RESOURCE_BODY).hexdigest()
 
 
