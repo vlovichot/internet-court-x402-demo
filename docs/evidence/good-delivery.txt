@@ -1,0 +1,7 @@
+{
+  "report": "Court402 premium market snapshot",
+  "date": "2026-11-16",
+  "BTC": "$97,240",
+  "ETH": "$3,412",
+  "sentiment": "Cautiously bullish - ETF inflows positive for a 6th day."
+}

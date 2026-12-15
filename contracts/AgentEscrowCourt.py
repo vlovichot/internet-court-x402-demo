@@ -21,6 +21,14 @@ x402-style agent-to-agent commerce:
    Principle) fetch the evidence page and judge the delivered content
    against the terms, releasing or refunding the escrow accordingly.
 
+Version 4 (review round 3) closes the fetched-evidence gap: the jury
+no longer judges whatever the evidence URL happens to serve. Inside
+the Equivalence Principle, the fetched evidence is hashed and compared
+with the recorded delivery hash BEFORE any prompt runs; a mismatch
+(substituted, altered, or unavailable evidence) dismisses the dispute
+deterministically. The evidence URL must therefore serve the exact
+delivered response text (see docs/evidence/good-delivery.txt).
+
 Version 3 (2026-11-30) adds the delivery/evidence hash binding:
 - `mark_delivered` records the delivered response's hash on-chain.
 - `file_dispute` carries the buyer's hash of the received response.
@@ -31,6 +39,7 @@ Built for the GenLayer Portal Builders Working Group mission
 "Internet Court: Partner Demo Lab".
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
 from genlayer import *
@@ -103,7 +112,29 @@ class AgentEscrowCourt(gl.Contract):
                     )
                 except Exception:
                     evidence = ""
-            evidence = (evidence or "")[:4000]
+            evidence = evidence or ""
+            # Bind the fetched evidence to the recorded delivery BEFORE
+            # judging: if a delivery hash is on record, the jury may
+            # only judge content whose SHA-256 (of the fetched text,
+            # surrounding whitespace stripped - renderers may add it)
+            # equals that hash. Substituted, altered, or unavailable
+            # evidence dismisses the dispute; it can never overturn a
+            # recorded delivery. This return is a fixed enum, so
+            # strict_eq consensus holds even if validators' fetches
+            # differ in detail - every non-matching fetch votes alike.
+            if agreement.delivery_hash:
+                fetched_hash = hashlib.sha256(
+                    evidence.strip().encode()
+                ).hexdigest()
+                if fetched_hash != agreement.delivery_hash:
+                    return json.dumps(
+                        {
+                            "decision": "RELEASE",
+                            "reason_code": "EVIDENCE_SUBSTITUTED",
+                        },
+                        sort_keys=True,
+                    )
+            evidence = evidence[:4000]
 
             task = f"""
 You are a judge of the Internet Court, an on-chain dispute-resolution
@@ -150,6 +181,7 @@ Respond with ONLY this JSON object, no prose, no markdown:
             "TERMS_MET": "The evidence shows the delivery matches the agreed terms.",
             "TERMS_NOT_MET": "The evidence shows the delivery does not match the agreed terms.",
             "EVIDENCE_MISSING": "No usable delivery evidence was found at the evidence URL.",
+            "EVIDENCE_SUBSTITUTED": "The evidence fetched by the Court does not hash to the recorded delivery hash, so it is not the delivered response. Substituted or unavailable evidence cannot overturn a recorded delivery; the escrow is released.",
         }
         summary = summaries.get(
             reason_code,

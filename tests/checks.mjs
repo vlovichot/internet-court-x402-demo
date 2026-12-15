@@ -14,6 +14,11 @@
  *       delivery requests without a signature, with the seller's
  *       signature, or with a stale buyer signature are refused (403);
  *       only the buyer's fresh signature is served (200).
+ *   A3. Fetched evidence substituted after delivery: buyer disputes
+ *       with the correct delivery hash but the evidence URL serves
+ *       other content; the Court hashes what it fetched and dismisses.
+ *   A4. Fetched evidence hashing to the recorded delivery hash passes
+ *       the gate and is judged by the jury on its merits.
  *   C.  Concurrent creations return the correct cases: three parallel
  *       create_agreement calls each return - from their own
  *       transaction - the id of the agreement they actually created
@@ -41,7 +46,7 @@ const TERMS =
   'The premium report must contain: the BTC price, the ETH price, and a ' +
   'one-line market sentiment, all dated 2026-11-16.';
 const EVIDENCE_URL =
-  'https://vlovichot.github.io/internet-court-x402-demo/evidence/good-delivery.html';
+  'https://vlovichot.github.io/internet-court-x402-demo/evidence/good-delivery.txt';
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -79,8 +84,8 @@ async function signedFetch(id, role, tsOverride) {
   return { status: resp.status, body: await resp.text(), hash: resp.headers.get('x-delivery-hash') };
 }
 
-async function createCase(amountGen, terms = TERMS) {
-  const res = await bridge('create', SELLER, terms, EVIDENCE_URL, amountGen);
+async function createCase(amountGen, terms = TERMS, evidenceUrl = EVIDENCE_URL) {
+  const res = await bridge('create', SELLER, terms, evidenceUrl, amountGen);
   if (res.idSource !== 'creation-transaction-return') {
     throw new Error('agreement id did not come from the creation transaction');
   }
@@ -104,8 +109,8 @@ async function createCaseConcurrent(amountGen, terms) {
   }
 }
 
-async function deliverAndDispute(evidenceHash, label) {
-  const id = await createCase('0.1');
+async function deliverAndDispute(evidenceHash, label, evidenceUrl) {
+  const id = await createCase('0.1', TERMS, evidenceUrl);
   const got = await signedFetch(id, 'buyer');
   check(`${label}: buyer-authenticated delivery succeeds`, got.status === 200, `HTTP ${got.status}`);
   const agreement = await bridge('get', id);
@@ -146,6 +151,36 @@ async function main() {
       'A2: unavailable evidence cannot overturn a recorded valid delivery',
       a2.ruled.status === 'RULED_RELEASE' && a2.ruled.verdict === 'RELEASE',
       `${a2.id} -> ${a2.ruled.status}`,
+    );
+
+    // --- A3: fetched evidence substituted after delivery --------------
+    // Buyer disputes with the CORRECT delivery hash, but the evidence
+    // URL serves different content (bad-delivery page). The Court must
+    // hash what it fetched, see the mismatch, and dismiss - the jury
+    // must never judge substituted evidence.
+    const probeId = await createCase('0.1');
+    const probe = await signedFetch(probeId, 'buyer');
+    const realHash = sha256(probe.body);
+    await bridge('confirm', probeId);
+    const badUrl = EVIDENCE_URL.replace('good-delivery.txt', 'bad-delivery.html');
+    const a3 = await deliverAndDispute(realHash, 'A3 fetched-evidence substituted', badUrl);
+    check(
+      'A3: substituted fetched evidence cannot overturn a recorded delivery',
+      a3.ruled.status === 'RULED_RELEASE' && a3.ruled.verdict === 'RELEASE' &&
+        /does not hash to the recorded delivery hash/.test(a3.ruled.verdict_summary),
+      `${a3.id} -> ${a3.ruled.status}: ${a3.ruled.verdict_summary}`,
+    );
+
+    // --- A4: fetched evidence matches the delivery hash ---------------
+    // Same correct-hash dispute, evidence URL serving the exact
+    // delivered text: the hash gate passes and the jury judges the
+    // verified content (terms are met, so RELEASE via TERMS_MET).
+    const a4 = await deliverAndDispute(realHash, 'A4 fetched-evidence matches');
+    check(
+      'A4: hash-matching fetched evidence reaches the jury and releases',
+      a4.ruled.status === 'RULED_RELEASE' && a4.ruled.verdict === 'RELEASE' &&
+        /matches the agreed terms/.test(a4.ruled.verdict_summary),
+      `${a4.id} -> ${a4.ruled.status}: ${a4.ruled.verdict_summary}`,
     );
 
     // --- B: a different requester cannot reuse the buyer's case ID -----

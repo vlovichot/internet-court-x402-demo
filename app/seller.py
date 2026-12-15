@@ -63,7 +63,7 @@ TERMS = (
 
 EVIDENCE_URL = (
     "https://vlovichot.github.io/internet-court-x402-demo"
-    "/evidence/good-delivery.html"
+    "/evidence/good-delivery.txt"
 )
 
 RESOURCE = {
